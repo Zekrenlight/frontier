@@ -16,6 +16,9 @@
 //! heights around each column. Everything here is the mod's own; the only game-side part is
 //! `src/native/glue.rs`, which opens the settings page from the settings key.
 
+pub mod api;
+mod api_draw;
+mod outline;
 pub mod biomes;
 pub mod cave;
 pub mod colors;
@@ -232,6 +235,7 @@ struct SettingKeys {
     map_compass: Option<SettingKey>,
     map_menu: Option<SettingKey>,
     map_teleport: Option<SettingKey>,
+    mod_markers: Option<SettingKey>,
     accent: Option<SettingKey>,
 }
 
@@ -306,6 +310,7 @@ fn sync(host: &dyn Host) {
         map_compass: bool_of(host, k.map_compass, d.map_compass),
         map_menu: bool_of(host, k.map_menu, d.map_menu),
         map_teleport: bool_of(host, k.map_teleport, d.map_teleport),
+        mod_markers: bool_of(host, k.mod_markers, d.mod_markers),
     });
 }
 
@@ -1338,6 +1343,11 @@ impl Frontier {
                 bpp: cfg.blocks_per_pixel(),
             },
         };
+        if cfg.mod_markers {
+            if let Some(w) = &st.world {
+                api_draw::minimap_areas(draw, &w.dimension, &v, g, cfg.shape, k, [cx, cy]);
+            }
+        }
         // Marked blocks and things first, creatures over them, waypoints over those, then
         // the player over all.
         let names = names_now(&cfg);
@@ -1384,6 +1394,11 @@ impl Frontier {
             );
             if names && named_now(&cfg, d, faced) {
                 dot_name(draw, host, d, sx, sy, half, a);
+            }
+        }
+        if cfg.mod_markers {
+            if let Some(w) = &st.world {
+                api_draw::minimap(draw, &w.dimension, &v, g, cfg.shape, k, [cx, cy]);
             }
         }
         if cfg.map_waypoints {
@@ -1471,6 +1486,11 @@ impl Frontier {
             }
         }
         let cfg = config();
+        if cfg.mod_markers {
+            if let Some(world) = &st.world {
+                api_draw::world_map_areas(draw, &world.dimension, m, [w, h], mouse);
+            }
+        }
         // What the minimap shows, the same toggles.
         if cfg.mobs_world_map {
             let names = names_now(&cfg);
@@ -1513,6 +1533,11 @@ impl Frontier {
                 if !labelled && cfg.names != Names::Never && st.ui.menu.is_none() {
                     dot_name(draw, host, &dots[i], sx, sy, half, 1.0);
                 }
+            }
+        }
+        if cfg.mod_markers {
+            if let Some(world) = &st.world {
+                api_draw::world_map(draw, &world.dimension, m, [w, h], mouse);
             }
         }
         if let Some(world) = &st.world {
@@ -1960,6 +1985,7 @@ impl Hooks for Frontier {
             map_compass: toggle(r, KEY_MAP_COMPASS, d.map_compass),
             map_menu: toggle(r, KEY_MAP_MENU, d.map_menu),
             map_teleport: toggle(r, KEY_MAP_TELEPORT, d.map_teleport),
+            mod_markers: toggle(r, KEY_MOD_MARKERS, d.mod_markers),
             // The accent colour of frontier's cards (Sunrise orange by default).
             accent: r
                 .register_setting(
@@ -2931,15 +2957,29 @@ impl Hooks for Frontier {
             .collect();
         shown.sort_by(|a, b| a.1.total_cmp(&b.1));
         shown.truncate(24);
+        // Other mods' markers have their own 24, so they never push out the player's.
+        let markers = if cfg.mod_markers {
+            api::nearest(&world.dimension, cam, f64::from(cfg.label_range), 24)
+        } else {
+            Vec::new()
+        };
+        // A name of None draws the beam alone: a marker without a label.
+        let spots = shown
+            .iter()
+            .map(|(w, d)| (w.pos, w.argb(), Some(w.name.as_str()), *d))
+            .chain(markers.iter().map(|(m, d)| {
+                let name = Some(m.label.as_str()).filter(|l| !l.is_empty());
+                (m.pos, m.color, name, *d)
+            }));
         let mut lines = Vec::new();
-        for (w, d) in &shown {
+        for (pos, color, name, d) in spots {
             let (x, y, z) = (
-                f64::from(w.pos[0]) + 0.5,
-                f64::from(w.pos[1]),
-                f64::from(w.pos[2]) + 0.5,
+                f64::from(pos[0]) + 0.5,
+                f64::from(pos[1]),
+                f64::from(pos[2]) + 0.5,
             );
-            if cfg.beacons && *d > 2.0 {
-                let c = (w.argb() & 0x00FF_FFFF) | 0xB0_000000;
+            if cfg.beacons && d > 2.0 {
+                let c = (color & 0x00FF_FFFF) | 0xB0_000000;
                 lines.push(WorldLine::new(
                     [x, y, z],
                     [x, y + 96.0, z],
@@ -2948,7 +2988,7 @@ impl Hooks for Frontier {
                     WorldDepth::ThroughWalls,
                 ));
             }
-            if cfg.labels {
+            if let Some(name) = name.filter(|_| cfg.labels) {
                 // Drawn a fixed way from the camera toward the spot, so it reads the same
                 // size near or far.
                 let to = [x - cam[0], y + 1.2 - cam[1], z - cam[2]];
@@ -2959,8 +2999,8 @@ impl Hooks for Frontier {
                 let at = [cam[0] + to[0] * k, cam[1] + to[1] * k, cam[2] + to[2] * k];
                 let text = Text::literal(format!(
                     "{} \u{2022} {}",
-                    w.name,
-                    waypoints::distance_text(*d)
+                    name,
+                    waypoints::distance_text(d)
                 ));
                 let _ = event
                     .draw
@@ -3005,6 +3045,7 @@ impl Hooks for Frontier {
         st.save(host);
         st.world = None;
         st.player = None;
+        api::clear_all();
     }
 
     fn client_stopping(&self, host: &mut dyn ClientHost, _event: &mut ClientStoppingEvent) {

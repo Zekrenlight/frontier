@@ -143,7 +143,7 @@ waypoint, show mobs, show hostile, show passive, show players, show villagers, m
 height fade, everything on the world map, creature icons (dots or faces), names and faces,
 always show player names, show dropped items, show things,
 show storage, show decorations, sharp maps, hide under F3, world map compass, world map menu,
-teleport from the map.
+teleport from the map, markers from other mods.
 
 ## Map markers for other mods and resource packs
 
@@ -164,6 +164,71 @@ assets/<namespace>/textures/frontier/markers/<path>.png     for entity type <nam
 - A creature type a mod draws with its own renderer and no marker shows a plain dot.
   Nothing has to be registered in code: dropping the file in is enough, and Frontier picks it
   up again when resource packs reload.
+
+## Marker API for other mods
+
+A mod can put its own places on Frontier's maps from code (a colony mod marking its towns, say).
+They show on the minimap (far ones on its edge), on the world map with their labels, and in the
+world as beams and labels, following the player's beacon, label and range settings. **Markers
+From Other Mods** turns them all off.
+
+They are not waypoints: kept in memory only, never saved, not in the waypoint list, and dropped
+when the player leaves the server or world (set them again on the next join). Client side.
+
+A mod can also outline an **area**, a set of chunks (a claim or a territory, say): its border
+(holes included) on both maps, with a faint fill and a label at its middle on the world map if
+asked. Areas are kept and switched off as markers are. Each counts as one marker toward the
+limits (256 a mod, 2048 in all), and its chunks toward their own: 4096 a mod, 16384 in all. An
+area that doesn't fit is left out whole.
+
+Make Frontier an optional dependency in your `sunrise-mod.toml` (not in `Cargo.toml`):
+
+```toml
+[dependencies]
+frontier = { version = "^1.1", optional = true, side = "client" }
+```
+
+and call it from a client hook:
+
+```rust
+mod_api::if_installed!(host, frontier, {
+    use frontier::api::{Marker, MarkerIcon};
+
+    // The whole of your mod's list; send it again whenever it changes.
+    frontier::api::replace_all("my_mod", vec![
+        Marker::new("town-1", [120, 70, -340], "minecraft:overworld", "Town")
+            .color(0x3AB3DA)
+            .icon(MarkerIcon::Letter('T')),
+    ]);
+    // Chunk coordinates, `[x, z]`. `replace_areas`, `remove_area` and `clear` go with it.
+    frontier::api::set_area(
+        "my_mod",
+        frontier::api::Area::chunks("town-1", "minecraft:overworld", vec![[7, -22], [8, -22]])
+            .color(0x3AB3DA)
+            .fill(true)
+            .label("Town"),
+    );
+});
+```
+
+Without Frontier the block is left out of the build. Put anything else that names `frontier::`
+types under `#[cfg(feature = "frontier")]`.
+
+| Function (`frontier::api`) | What it does |
+| --- | --- |
+| `set(source, marker) -> bool` | Adds a marker, or replaces the source's one with the same id |
+| `replace_all(source, markers) -> usize` | Makes these the source's whole list |
+| `remove(source, id) -> bool` | Removes one |
+| `clear(source)` | Removes all of the source's |
+
+`source` is your mod's id, so marker ids only need to be unique within your mod. A `Marker` has
+an id, a block position, a dimension id, a label (already translated, cut to 48 characters), a
+`0xRRGGBB` colour, an icon (`Diamond`, `Square`, `Cross` or `Letter(c)`) and an optional expiry
+(`.expires_in(duration)`). Each source holds up to 256 markers and all sources together 2048;
+ones past that are refused. The signatures use only plain and `std` types.
+
+A mod that links Frontier has to be built on a Sunrise build Frontier fits (`[native].sunrise` in its
+`sunrise-mod.toml`).
 
 ## Command
 
